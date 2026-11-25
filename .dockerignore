@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+storage
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+**/dist
+benchmarks
+
+frontend/public/pdfjs/
