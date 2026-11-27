@@ -126,6 +126,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/parse-runs/{identifier}/figure-assets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Add Figure Asset */
+        post: operations["add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/parse-runs/{identifier}/complete-review": {
         parameters: {
             query?: never;
@@ -444,10 +461,20 @@ export interface components {
              * @default
              */
             text: string;
+            /**
+             * Caption
+             * @default
+             */
+            caption: string;
             /** Asset Id */
             asset_id?: string | null;
             /** Box */
             box?: number[] | null;
+        };
+        /** Body_add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post */
+        Body_add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post: {
+            /** File */
+            file: string;
         };
         /** Body_upload_resource_api_v1_resources_post */
         Body_upload_resource_api_v1_resources_post: {
@@ -658,6 +685,21 @@ export interface components {
              */
             possible_duplicate: boolean;
         };
+        /** FigureAssetOut */
+        FigureAssetOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Solution Only
+             * @default false
+             */
+            solution_only: boolean;
+        };
         /** LibraryOut */
         LibraryOut: {
             /** Items */
@@ -835,6 +877,8 @@ export interface components {
             preview?: components["schemas"]["ResourceOut"] | null;
             /** Exercises */
             exercises: components["schemas"]["ExerciseOut"][];
+            /** Figure Assets */
+            figure_assets?: components["schemas"]["FigureAssetOut"][];
             /** Unassigned */
             unassigned: components["schemas"]["BlockOut"][];
             /** Warnings */
@@ -1396,6 +1440,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExerciseOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FigureAssetOut"];
                 };
             };
             /** @description Not Found */

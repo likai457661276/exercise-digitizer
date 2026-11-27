@@ -10,8 +10,8 @@ from .config import settings
 from .db import get_db
 from .errors import AppError
 from .models import Exercise, ParseRun, Resource, utcnow
-from .review import TERMINAL, add_exercise, complete, present, preview_for, require, snapshot
-from .schemas import AddExerciseIn, CompleteIn, ExerciseOut, ResourceOut, RunIn, RunOut, RunReviewOut, SnapshotOut
+from .review import TERMINAL, add_exercise, complete, material_figures, present, preview_for, require, snapshot, upload_figure
+from .schemas import AddExerciseIn, CompleteIn, ExerciseOut, FigureAssetOut, ResourceOut, RunIn, RunOut, RunReviewOut, SnapshotOut
 from .storage import DOCX_MIME, file_chunks, register, resource_path, source_metadata, store_chunks
 
 router = APIRouter()
@@ -27,11 +27,16 @@ def lock_source(session: Session, identifier: UUID) -> Resource:
     return resource
 
 
-@router.post("/resources", response_model=ResourceOut, status_code=201)
-def upload_resource(session: DB, file: Annotated[UploadFile, File()]):
-    filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+def checked_filename(name: str | None) -> str:
+    filename = (name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
     if not filename or len(filename) > 240 or any(ord(char) < 32 for char in filename):
         raise AppError("invalid_filename", "文件名无效。")
+    return filename
+
+
+@router.post("/resources", response_model=ResourceOut, status_code=201)
+def upload_resource(session: DB, file: Annotated[UploadFile, File()]):
+    filename = checked_filename(file.filename)
     stored, metadata = store_chunks(
         file_chunks(file.file), settings().upload_max_bytes, lambda path: source_metadata(path, filename)
     )
@@ -131,10 +136,18 @@ def run_exercises(identifier: UUID, session: DB):
     ))
     return RunReviewOut(
         run=run, source=source, preview=preview_for(session, run), exercises=[present(session, item, check_duplicate=True) for item in exercises],
+        figure_assets=material_figures(session, run, predicted),
         unassigned=predicted.payload["unassigned"] if predicted else [],
         warnings=predicted.payload["warnings"] if predicted else [],
         predicted_snapshot_id=predicted.id if predicted else None, ground_truth_snapshot_id=ground.id if ground else None,
     )
+
+
+@router.post("/parse-runs/{identifier}/figure-assets", response_model=FigureAssetOut, status_code=201)
+def add_figure_asset(identifier: UUID, session: DB, file: Annotated[UploadFile, File()]):
+    result = upload_figure(session, identifier, file.file, checked_filename(file.filename))
+    session.commit()
+    return result
 
 
 @router.post("/parse-runs/{identifier}/exercises", response_model=ExerciseOut, status_code=201)

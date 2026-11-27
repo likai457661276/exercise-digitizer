@@ -628,6 +628,76 @@
         }
       }
     },
+    "/api/v1/parse-runs/{identifier}/figure-assets": {
+      "post": {
+        "summary": "Add Figure Asset",
+        "operationId": "add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FigureAssetOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        }
+      }
+    },
     "/api/v1/parse-runs/{identifier}/complete-review": {
       "post": {
         "summary": "Complete Review",
@@ -1939,6 +2009,11 @@
             "title": "Text",
             "default": ""
           },
+          "caption": {
+            "type": "string",
+            "title": "Caption",
+            "default": ""
+          },
           "asset_id": {
             "anyOf": [
               {
@@ -1973,6 +2048,20 @@
           "kind"
         ],
         "title": "BlockOut"
+      },
+      "Body_add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_add_figure_asset_api_v1_parse_runs__identifier__figure_assets_post"
       },
       "Body_upload_resource_api_v1_resources_post": {
         "properties": {
@@ -2542,6 +2631,30 @@
         ],
         "title": "ExerciseOut"
       },
+      "FigureAssetOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "solution_only": {
+            "type": "boolean",
+            "title": "Solution Only",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "FigureAssetOut"
+      },
       "LibraryOut": {
         "properties": {
           "items": {
@@ -3099,6 +3212,13 @@
             },
             "type": "array",
             "title": "Exercises"
+          },
+          "figure_assets": {
+            "items": {
+              "$ref": "#/components/schemas/FigureAssetOut"
+            },
+            "type": "array",
+            "title": "Figure Assets"
           },
           "unassigned": {
             "items": {

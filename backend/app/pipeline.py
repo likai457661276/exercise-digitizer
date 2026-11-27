@@ -2,8 +2,10 @@ import hashlib
 import json
 import math
 import re
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from html import escape
+from itertools import groupby
 from pathlib import PurePosixPath
 from uuid import UUID
 
@@ -11,10 +13,12 @@ from sqlalchemy.orm import Session
 
 from .content import FORMULA, asset_url, clean_html, formula_html, inline_html
 from .errors import AppError
+from .figure_layers import split_drawing_figures
+from .figure_layout import QUESTION_CAPTION, group_figures
 from .models import Resource
 from .storage import resource_path
 
-VERSION = "rules-1.1"
+VERSION = "rules-1.2"
 QUESTION = re.compile(r"^\s*(?:第\s*(\d{1,3})\s*题[：:\s、]?|[（(]?([0-9]{1,3})[.．、](?=\D|$))\s*(.+)", re.DOTALL)
 SECTION = re.compile(r"^\s*[一二三四五六七八九十]+[、．.]\s*(?:[选填判算解应阅综]|计算|口算)")
 SUBPART = re.compile(r"^\s*(?:[（(]\d{1,3}[）)]|[A-D][.．、])")
@@ -46,6 +50,9 @@ class Block:
     box: list[float] | None = None
     caption: str = ""
     raw_type: str | None = None
+    figure_group: str | None = None
+    figure_label: str = ""
+    group_caption: str = ""
 
 
 @dataclass
@@ -56,6 +63,7 @@ class Candidate:
     warnings: list[str] = field(default_factory=list)
     answer: list[Block] = field(default_factory=list)
     analysis: list[Block] = field(default_factory=list)
+    base_figure_pending: bool = False
 
     def append(self, field_name: str, block: Block) -> None:
         {"content": self.blocks, "answer": self.answer, "analysis": self.analysis}[field_name].append(block)
@@ -237,6 +245,44 @@ def attach_references(candidates: list[Candidate], references: list[Block]) -> l
     return unassigned
 
 
+def figure_question(block: Block) -> str | None:
+    numbers = {int(match[1]) for line in (block.group_caption or block.caption).splitlines()
+               if (match := QUESTION_CAPTION.fullmatch(line))}
+    return str(numbers.pop()) if len(numbers) == 1 else None
+
+
+def attach_numbered_figures(candidates: list[Candidate], figures: list[tuple[Block, str]],
+                            blocks: list[Block], unassigned: list[Block]) -> None:
+    order = {block.id: i for i, block in enumerate(blocks)}
+    by_number = defaultdict(list)
+    attached = defaultdict(list)
+    for candidate in candidates:
+        if match := re.fullmatch(r"([0-9]{1,3})(?:–([0-9]{1,3}))?", candidate.question_no or ""):
+            for number in range(int(match[1]), int(match[2] or match[1]) + 1):
+                by_number[str(number)].append(candidate)
+    for block, number in figures:
+        matches = by_number[number]
+        same_page = [item for item in matches if any(part.page == block.page for part in item.blocks)]
+        if len(same_page) == 1:
+            attached[same_page[0].key].append(block)
+        elif not same_page and len(matches) == 1:
+            attached[matches[0].key].append(block)
+        else:
+            unassigned.append(block)
+            for candidate in same_page or matches:
+                candidate.warnings.append("题号重复，配图待确认")
+    for candidate in candidates:
+        figures = attached.get(candidate.key)
+        if not figures:
+            continue
+        stem_start = next((order[part.id] for part in candidate.blocks if boundary(part)), 0)
+        stem_end = order[candidate.blocks[-1].id]
+        candidate.blocks = sorted([*candidate.blocks, *figures], key=lambda part: (
+            (stem_end, 1) if order[part.id] < stem_start and part.kind == "image"
+            else (order[part.id], 0)
+        ))
+
+
 def split_blocks(blocks: list[Block]) -> tuple[list[Candidate], list[Block]]:
     blocks = separated_items(blocks)
     reference_start = next((index for index, block in enumerate(blocks)
@@ -245,6 +291,7 @@ def split_blocks(blocks: list[Block]) -> tuple[list[Candidate], list[Block]]:
     blocks = blocks[:reference_start]
     candidates: list[Candidate] = []
     unassigned = []
+    numbered_figures = []
     current: Candidate | None = None
     shared: list[Block] = []
     pending_range: tuple[int, int] | None = None
@@ -299,6 +346,9 @@ def split_blocks(blocks: list[Block]) -> tuple[list[Candidate], list[Block]]:
             current = candidate
             role = "content"
         if block.kind == "image":
+            if block.asset_id and (owner := figure_question(block)):
+                numbered_figures.append((block, owner))
+                continue
             stem_reference = current and any(
                 re.search(r"如图|下图|看图|图中|图示|配图", item.text) for item in current.blocks
             )
@@ -309,15 +359,11 @@ def split_blocks(blocks: list[Block]) -> tuple[list[Candidate], list[Block]]:
                 if current:
                     current.warnings.append("配图待确认" if block.asset_id else "缺少图片资源")
                 continue
-            if role != "content" and current.question_no and re.search(
-                rf"第\s*{re.escape(current.question_no)}\s*题", block.caption
-            ):
-                current.blocks.append(block)
-                continue
         if current:
             role = attach_fields(current, parts, role)
         else:
             unassigned.append(block)
+    attach_numbered_figures(candidates, numbered_figures, blocks, unassigned)
     return candidates, unassigned + shared + attach_references(candidates, references)
 
 
@@ -344,7 +390,29 @@ def block_html(block: Block) -> str:
 
 
 def render_field(blocks: list[Block]) -> str:
-    return clean_html("".join(block_html(block) for block in blocks if block.text or block.asset_id or block.caption))
+    parts = []
+    for group, members in groupby(blocks, key=lambda block: block.figure_group):
+        if group:
+            parts.append(figure_group_html(list(members)))
+        else:
+            parts.extend(block_html(block) for block in members if block.text or block.asset_id or block.caption)
+    return clean_html("".join(parts))
+
+
+def figure_group_html(panels: list[Block]) -> str:
+    figures = []
+    for panel in panels:
+        label = f"图{panel.figure_label}"
+        caption = escape("\n".join(filter(None, (panel.figure_label, panel.caption))))
+        figures.append(
+            f'<figure class="exercise-figure" data-source-block="{panel.id}">'
+            f'<img src="{asset_url(panel.asset_id)}" alt="{label}">'
+            f"<figcaption>{caption}</figcaption></figure>"
+        )
+    title = panels[0].group_caption
+    caption = f"<figcaption>{escape(title)}</figcaption>" if title else ""
+    return (f'<figure class="exercise-figure-group"><div class="exercise-figure-items">'
+            f'{"".join(figures)}</div>{caption}</figure>')
 
 
 def candidate_data(candidate: Candidate) -> dict:
@@ -359,20 +427,31 @@ def candidate_data(candidate: Candidate) -> dict:
         "pages": list(dict.fromkeys(block.page for block in blocks)),
         "boxes": {block.id: [block.page, *block.box] for block in blocks if block.box is not None},
         "warnings": list(dict.fromkeys(candidate.warnings)),
+        "base_figure_pending": candidate.base_figure_pending,
     }
 
 
-def process(session: Session, entries: dict, page_count: int) -> dict:
-    document = content_document(entries)
-    resource = session.get(Resource, UUID(entries[document]["id"]))
+def archived_json(session: Session, entries: dict, name: str):
+    resource = session.get(Resource, UUID(entries[name]["id"]))
     if not resource:
         raise AppError("missing_content_resource", "结构化内容的文件记录不存在。")
+    return json.loads(resource_path(resource).read_bytes())
+
+
+def process(session: Session, entries: dict, page_count: int, source: Resource, check_deadline) -> dict:
+    document = content_document(entries)
     try:
-        payload = json.loads(resource_path(resource).read_bytes())
+        payload = archived_json(session, entries, document)
     except (UnicodeError, ValueError) as exc:
         raise AppError("invalid_content_list", "结构化内容列表无法读取。") from exc
     blocks, warnings = normalize(payload, document, entries, page_count)
+    if layout_name := next((name for name in entries if PurePosixPath(name).name == "layout.json"), None):
+        try:
+            blocks = group_figures(blocks, archived_json(session, entries, layout_name))
+        except (UnicodeError, ValueError, AppError):
+            warnings.append("图注坐标无法读取，已使用原始配图顺序")
     candidates, unassigned = split_blocks(blocks)
+    derived_assets, solution_asset_ids = split_drawing_figures(session, source, candidates, check_deadline)
     if not candidates:
         warnings.append("没有检测到题目边界，请查看未分配内容并手动补题")
     result = {
@@ -380,9 +459,11 @@ def process(session: Session, entries: dict, page_count: int) -> dict:
         "candidates": [candidate_data(item) for item in candidates],
         "unassigned": [asdict(block) for block in unassigned],
         "warnings": warnings,
+        "derived_assets": derived_assets,
+        "solution_asset_ids": solution_asset_ids,
     }
     comparable = json.dumps(result, ensure_ascii=False, sort_keys=True)
-    for metadata in entries.values():
+    for metadata in [*entries.values(), *derived_assets]:
         if metadata["kind"] == "asset":
             comparable = comparable.replace(metadata["id"], metadata["sha256"])
     result["digest"] = hashlib.sha256(comparable.encode("utf-8")).hexdigest()

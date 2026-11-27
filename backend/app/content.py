@@ -11,7 +11,7 @@ FORMULA = re.compile(r"\$\$([^$]+)\$\$|(?<!\\)\$([^$\n]+)\$|\\\((.*?)\\\)|\\\[(.
 SAFE_TAGS = {
     "p", "br", "h2", "h3", "strong", "b", "em", "i", "u", "s", "sub", "sup",
     "div", "span", "pre", "code", "ul", "ol", "li", "blockquote", "hr",
-    "img", "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+    "img", "figure", "figcaption", "table", "thead", "tbody", "tfoot", "tr", "th", "td",
 }
 
 
@@ -20,6 +20,10 @@ def asset_url(resource_id: UUID | str) -> str:
 
 
 def allowed_attribute(tag: str, name: str, value: str) -> bool:
+    if name == "class" and tag in {"figure", "div"}:
+        return value in {"exercise-figure-group", "exercise-figure"} if tag == "figure" else value == "exercise-figure-items"
+    if tag == "figure" and name == "data-source-block":
+        return bool(re.fullmatch(r"B[0-9]{6}", value))
     if tag in {"span", "div"} and name == "data-type":
         return value == ("inline-math" if tag == "span" else "block-math")
     if tag in {"span", "div"} and name == "data-latex":
@@ -62,7 +66,7 @@ class Contents(HTMLParser):
             self.text.append(" ")
 
     def handle_endtag(self, tag):
-        if tag in {"p", "div", "tr", "li", "h2", "h3"}:
+        if tag in {"p", "div", "tr", "li", "h2", "h3", "figcaption"}:
             self.text.append(" ")
 
     def handle_data(self, data):

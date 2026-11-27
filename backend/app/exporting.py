@@ -28,6 +28,11 @@ for (const node of document.querySelectorAll("[data-latex]")) {
 STYLE = """
 body{margin:3rem auto;padding:0 1rem;max-width:60rem;font:1rem/1.75 system-ui,sans-serif;color:#202d32}
 img{display:block;max-width:100%;height:auto}
+.exercise-figure-group,.exercise-figure{margin:.5rem 0;text-align:center}
+.exercise-figure-items{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(112px,100%),1fr));gap:.75rem}
+.exercise-figure{min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:end}
+.exercise-figure img{max-height:12rem;object-fit:contain}
+.exercise-figure-group figcaption{margin-top:.35rem;white-space:pre-line}
 td,th{border:1px solid #b6c5c5;padding:.3rem .6rem}
 table{border-collapse:collapse}
 .formula-error{color:#a23c28;white-space:pre-wrap}

@@ -8,8 +8,8 @@ from .errors import AppError
 from .models import (
     Exercise, ExerciseVersion, ParseRun, Resource, ReviewEvent, Snapshot, Tag, VersionAsset, VersionTag, utcnow,
 )
-from .schemas import DraftFields, ExerciseOut
-from .storage import resource_path
+from .schemas import DraftFields, ExerciseOut, FigureAssetOut
+from .storage import file_chunks, image_mime, register, resource_path, store_chunks
 
 TERMINAL = {"replaced", "excluded", "archived"}
 
@@ -30,6 +30,36 @@ def lock_run(session: Session, run_id: UUID) -> ParseRun:
 
 def snapshot(session: Session, run_id: UUID, stage: str) -> Snapshot | None:
     return session.scalar(select(Snapshot).where(Snapshot.parse_run_id == run_id, Snapshot.stage == stage))
+
+
+def solution_asset_ids(predicted: Snapshot | None) -> set[str]:
+    return set(predicted.payload.get("solution_asset_ids", [])) if predicted else set()
+
+
+def material_figure_ids(session: Session, run: ParseRun, predicted: Snapshot | None) -> set[str]:
+    available = {entry["id"] for entry in run.raw_entries.values() if entry["kind"] == "asset"}
+    if predicted:
+        available.update(entry["id"] for entry in predicted.payload.get("derived_assets", []))
+        available.update(session.scalars(select(ReviewEvent.details["asset_id"].as_string()).where(
+            ReviewEvent.parse_run_id == run.id, ReviewEvent.action == "upload_figure",
+        )))
+    return available
+
+
+def material_figures(session: Session, run: ParseRun, predicted: Snapshot | None) -> list[FigureAssetOut]:
+    available = material_figure_ids(session, run, predicted)
+    protected = solution_asset_ids(predicted)
+    rows = session.scalars(select(Resource).where(Resource.id.in_(list(map(UUID, available))))
+                           .order_by(Resource.original_name, Resource.id))
+    return [FigureAssetOut(id=row.id, name=row.original_name, solution_only=str(row.id) in protected) for row in rows]
+
+
+def upload_figure(session: Session, run_id: UUID, source, name: str) -> FigureAssetOut:
+    run = reviewable(session, run_id, allow_completed=True)
+    stored, mime = store_chunks(file_chunks(source), 20 * 1024 * 1024, image_mime)
+    asset = register(session, stored, "asset", name, mime)
+    event(session, run.id, None, "upload_figure", asset_id=str(asset.id))
+    return FigureAssetOut(id=asset.id, name=asset.original_name)
 
 
 def preview_for(session: Session, run: ParseRun) -> Resource | None:
@@ -122,14 +152,15 @@ def present(session: Session, exercise: Exercise, version: ExerciseVersion | Non
 
 
 def create_version(session: Session, run: ParseRun, exercise: Exercise, fields: DraftFields, reference: dict,
-                   warnings=()) -> ExerciseVersion:
+                   warnings=(), *, derived_asset_ids=None) -> ExerciseVersion:
     parts = [clean_html(value) if value is not None else None for value in
              (fields.content_html, fields.answer_html, fields.analysis_html)]
     contexts = [Contents(value) for value in parts if value is not None]
     if any(context.invalid_images for context in contexts):
         raise AppError("invalid_asset_reference", "图片须引用当前材料的已归档附件。")
     asset_ids = list(dict.fromkeys(asset for context in contexts for asset in context.assets))
-    available = {entry["id"] for entry in run.raw_entries.values() if entry["kind"] == "asset"}
+    prediction = snapshot(session, run.id, "predicted") if asset_ids and derived_asset_ids is None else None
+    available = material_figure_ids(session, run, prediction) | (derived_asset_ids or set())
     if any(str(asset) not in available for asset in asset_ids):
         raise AppError("invalid_asset_reference", "图片须引用当前材料的已归档附件。")
     tags = list(dict.fromkeys(fields.tag_ids))
@@ -151,13 +182,13 @@ def create_version(session: Session, run: ParseRun, exercise: Exercise, fields: 
 
 
 def new_exercise(session: Session, run: ParseRun, fields: DraftFields, reference: dict, position: int,
-                 predicted_key=None, warnings=()) -> Exercise:
+                 predicted_key=None, warnings=(), *, derived_asset_ids=None) -> Exercise:
     exercise = Exercise(
         source_resource_id=run.source_resource_id, parse_run_id=run.id, position=position, predicted_key=predicted_key,
     )
     session.add(exercise)
     session.flush()
-    create_version(session, run, exercise, fields, reference, warnings)
+    create_version(session, run, exercise, fields, reference, warnings, derived_asset_ids=derived_asset_ids)
     return exercise
 
 
@@ -245,6 +276,14 @@ def approve(session: Session, identifier: UUID, data) -> ExerciseOut:
     content = Contents(version.content_html)
     if not content.plain_text and not content.assets:
         raise AppError("empty_question", "请补全题干后再确认。")
+    if prediction := snapshot(session, run.id, "predicted"):
+        if solution_asset_ids(prediction).intersection(map(str, content.assets)):
+            raise AppError("solution_figure_in_stem", "题干包含解图，请将解图移入答案或解析后再确认。")
+        if not content.assets and exercise.predicted_key and any(
+            candidate.get("exercise_id") == str(exercise.id) and candidate.get("base_figure_pending")
+            for candidate in prediction.payload["candidates"]
+        ):
+            raise AppError("missing_base_figure", "请核对并补充作图题的底图后再确认。")
     for asset in assets_for(session, version):
         resource_path(asset)
     tags = tags_for(session, version)

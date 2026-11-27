@@ -7,11 +7,13 @@ import {
   api, categories, contentUrl, dataOf, errorLabels, messageOf, statuses, useLoad,
   type Draft, type Exercise, type ReviewNote, type Schema,
 } from './api'
-import { RichEditor, escapeHtml, splitAtSelection } from './Editor'
+import { RichEditor, escapeHtml, fillBlankFromSelection, splitAtSelection, type AnswerMove, type FigureMove } from './Editor'
 import { Heading, RunState } from './Materials'
 import { Preview } from './Preview'
 
 const empty: Draft = { question_no: '', content_html: '<p></p>', tag_ids: [], answer_html: null, analysis_html: null }
+const fields = { content_html: '题干', answer_html: '答案', analysis_html: '解析' } as const
+type Field = keyof typeof fields
 
 function editable(item?: Exercise): Draft {
   if (!item) return { ...empty }
@@ -50,10 +52,19 @@ export function Workbench() {
   const [draftKey, setDraftKey] = useState('')
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
+  const [field, setField] = useState<Field>('content_html')
+  const [figureFocus, setFigureFocus] = useState<{ box: number[] }>()
+  const [uploadingFigure, setUploadingFigure] = useState(false)
   const [note, setNote] = useState('')
   const [issues, setIssues] = useState<NonNullable<ReviewNote['error_types']>>([])
   const [disposition, setDisposition] = useState<Record<string, string>>({})
   const editor = useRef<Editor | null>(null)
+  const answerEditor = useRef<Editor | null>(null)
+  const analysisEditor = useRef<Editor | null>(null)
+  const uploadInput = useRef<HTMLInputElement>(null)
+  const reviewScroll = useRef<HTMLDivElement>(null)
+  const draftContext = useRef({ key: draftKey, field })
+  draftContext.current = { key: draftKey, field }
   const time = useActiveTime()
   const run = value?.run
   const questions = run?.exercises ?? []
@@ -70,6 +81,12 @@ export function Workbench() {
     setNote('')
     setIssues([])
   }, [item, itemKey, draftKey])
+
+  useEffect(() => {
+    setField('content_html')
+    setFigureFocus(undefined)
+    reviewScroll.current?.scrollTo({ top: 0 })
+  }, [item?.id, selected === 'new'])
 
   function select(which: string) {
     if (which === item?.id || which === selected) return
@@ -127,6 +144,25 @@ export function Workbench() {
     }, '已确认入库')
   }
 
+  function updateStem(content_html: string, move?: AnswerMove) {
+    setDraft(old => {
+      if (!move) return { ...old, content_html }
+      const { answer, added } = move
+      let answerHtml = old.answer_html === '<p></p>' ? '' : old.answer_html ?? ''
+      if (!added) answerHtml = answerHtml.replace(answer.html, '')
+      else if (!answerHtml.includes(`〔${answer.number}〕`)) answerHtml += answer.html
+      return { ...old, content_html, answer_html: answerHtml || null }
+    })
+    if (move?.added) void message.success('已将所选内容移入答案')
+  }
+
+  function fillBlank() {
+    if (busy || draftKey !== itemKey) return
+    if (!fillBlankFromSelection(editor.current, draft.answer_html)) {
+      void message.warning('请在题干的同一段或单元格内选中要挖空的内容。')
+    }
+  }
+
   function split() {
     if (!item) return
     const parts = splitAtSelection(editor.current)
@@ -163,15 +199,66 @@ export function Workbench() {
     }, '已合并题目')
   }
 
-  function insertAsset(assetId: string) {
-    editor.current?.chain().focus().setImage({ src: contentUrl(assetId), alt: '题目配图' }).run()
+  function locateBox(box: number[]) {
+    setPage(box[0])
+    setFigureFocus({ box })
+  }
+
+  function locateFigures(blockIds: string[]) {
+    const boxes = blockIds.flatMap(id => item?.source.boxes?.[id] ? [item.source.boxes[id]] : [])
+    if (!boxes.length) return
+    const number = boxes[0][0]
+    const panels = boxes.filter(box => box[0] === number)
+    locateBox([number, Math.min(...panels.map(box => box[1])), Math.min(...panels.map(box => box[2])),
+      Math.max(...panels.map(box => box[3])), Math.max(...panels.map(box => box[4]))])
+  }
+
+  function insertAsset(assetId: string, alt?: string) {
+    const handle = { content_html: editor, answer_html: answerEditor, analysis_html: analysisEditor }[field]
+    return handle.current?.chain().focus().setImage({ src: contentUrl(assetId), alt: alt ?? '配图' }).run()
+  }
+
+  async function uploadFigure(file: File) {
+    const context = draftContext.current
+    setUploadingFigure(true)
+    try {
+      const asset = dataOf(await api.POST('/api/v1/parse-runs/{identifier}/figure-assets', {
+        params: { path: { identifier: id } }, body: { file: file.name },
+        bodySerializer: () => {
+          const body = new FormData()
+          body.append('file', file)
+          return body
+        },
+      }))
+      if (draftContext.current.key === context.key && draftContext.current.field === context.field) {
+        insertAsset(asset.id, asset.name)
+      }
+      reload()
+      void message.success('配图已添加到本材料')
+    } catch (err) {
+      void message.error(messageOf(err))
+    } finally {
+      setUploadingFigure(false)
+    }
+  }
+
+  function moveToAnalysis(from: 'content_html' | 'answer_html', { figure, remaining }: FigureMove) {
+    setDraft(old => ({
+      ...old, [from]: from === 'answer_html' && remaining === '<p></p>' ? null : remaining,
+      analysis_html: (old.analysis_html === '<p></p>' ? '' : old.analysis_html ?? '') + figure,
+    }))
+    setField('analysis_html')
   }
 
   function insertBlock(block: Schema['BlockOut']) {
     setPage(block.page)
-    if (block.asset_id) insertAsset(block.asset_id)
+    if (block.box) locateBox([block.page, ...block.box])
+    if (block.asset_id && item) {
+      if (insertAsset(block.asset_id, block.caption || undefined)) setDisposition(old => ({ ...old, [block.id]: item.id }))
+    }
     else if (item && block.text && block.kind !== 'empty_page') {
-      editor.current?.chain().focus().insertContent(`<p>${escapeHtml(block.text)}</p>`).run()
+      editor.current?.commands.insertContent(`<p>${escapeHtml(block.text)}</p>`)
+      setField('content_html')
       setDisposition(old => ({ ...old, [block.id]: item.id }))
     }
   }
@@ -180,7 +267,10 @@ export function Workbench() {
     label, options: (value?.tags ?? []).filter(tag => tag.category === category && (tag.active || draft.tag_ids?.includes(tag.id)))
       .map(tag => ({ label: tag.active ? tag.name : `${tag.name}（已停用）`, value: tag.id })),
   }))
-  const relatedAssets = [...new Map(questions.flatMap(question => question.assets).map(asset => [asset.id, asset])).values()]
+  const relatedAssets = (run?.figure_assets ??
+    [...new Map(questions.flatMap(question => question.assets)
+      .map(asset => [asset.id, { id: asset.id, name: asset.original_name, solution_only: false }])).values()])
+    .filter(asset => field !== 'content_html' || !asset.solution_only)
 
   if (error && !run) return <section className="page"><Alert showIcon type="error" message={error} /></section>
   if (!run) return <section className="page"><Spin /></section>
@@ -201,21 +291,22 @@ export function Workbench() {
       {error && <Alert showIcon type="error" message={error} />}
       {!!run.warnings.length && <Alert showIcon type="warning" message={run.warnings.join(' · ')} />}
       <div className="review-grid">
-        <Preview material={run.preview ?? run.source} page={page} boxes={item?.source.boxes ?? {}} onPage={setPage} />
+        <Preview material={run.preview ?? run.source} page={page} boxes={item?.source.boxes ?? {}}
+          focus={figureFocus} onPage={number => { setFigureFocus(undefined); setPage(number) }} />
         <section className="review-panel" aria-label="候选习题">
           <div className="panel-bar">
             <h2>候选习题 <small>{questions.length}</small></h2>
             {itemsOpen && <Button size="small" icon={<PlusOutlined />} onClick={() => select('new')}>补录习题</Button>}
           </div>
-          <div className="review-scroll">
-            <div className="question-choices" aria-label="选择题目">
+          {!!(questions.length || selected === 'new') && <div className="question-choices" aria-label="选择题目">
               {questions.map((question, index) =>
                 <Button key={question.id} size="small" aria-pressed={item?.id === question.id}
                   type={item?.id === question.id ? 'primary' : 'default'} onClick={() => select(question.id)}>
                   {question.question_no || index + 1}{question.status === 'approved' && question.review_status !== 'draft' ? ' ✓' : ''}
                 </Button>)}
               {selected === 'new' && <Tag color="processing">补录中</Tag>}
-            </div>
+          </div>}
+          <div className="review-scroll" ref={reviewScroll}>
             {!item && selected !== 'new' ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择或补录习题" /> :
               <div className="draft">
                 <div className="draft-title">
@@ -223,7 +314,8 @@ export function Workbench() {
                   {item && <Tag color={item.review_status === 'published' ? 'green' : 'default'}>
                     {statuses[item.review_status === 'published' ? item.status : 'draft']}
                   </Tag>}
-                  {item?.source.pages.map(number => <button key={number} className="plain-button" onClick={() => setPage(number)}>第 {number} 页</button>)}
+                  {item?.source.pages.map(number => <button key={number} className="plain-button"
+                    onClick={() => { setFigureFocus(undefined); setPage(number) }}>第 {number} 页</button>)}
                 </div>
                 {item?.possible_duplicate && <Alert type="warning" showIcon message="同一材料的其他执行中有疑似重复题" />}
                 {!!item?.warnings.length && <p className="draft-warning">{item.warnings.join(' · ')}</p>}
@@ -231,17 +323,47 @@ export function Workbench() {
                   <Input aria-label="题号" value={draft.question_no ?? ''} placeholder="可选"
                     onChange={event => setDraft(old => ({ ...old, question_no: event.target.value }))} />
                 </label>
-                <RichEditor label="题干" value={draft.content_html} handle={editor}
-                  onChange={content_html => setDraft(old => ({ ...old, content_html }))} />
-                {!!relatedAssets.length && <Select aria-label="从本材料插入配图" placeholder="从本材料插入配图" value={null}
-                  options={relatedAssets.map(asset => ({ value: asset.id, label: asset.original_name }))}
-                  onChange={id => { if (id) insertAsset(id) }} />}
-                <Collapse size="small" ghost items={[
-                  { key: 'answer', label: '答案', children: <RichEditor label="答案" value={draft.answer_html ?? '<p></p>'}
-                    onChange={answer_html => setDraft(old => ({ ...old, answer_html: answer_html === '<p></p>' ? null : answer_html }))} /> },
-                  { key: 'analysis', label: '解析', children: <RichEditor label="解析" value={draft.analysis_html ?? '<p></p>'}
-                    onChange={analysis_html => setDraft(old => ({ ...old, analysis_html: analysis_html === '<p></p>' ? null : analysis_html }))} /> },
-                ]} />
+                <div className="review-fields" role="group" aria-label="习题内容">
+                  {Object.entries(fields).map(([name, title]) => (
+                    <Button key={name} size="small" type={field === name ? 'primary' : 'default'} aria-pressed={field === name}
+                      aria-label={title} autoInsertSpace={false}
+                      onClick={() => setField(name as Field)}>{title}</Button>
+                  ))}
+                </div>
+                <div hidden={field !== 'content_html'}>
+                  <RichEditor key={draftKey} label="题干" value={draft.content_html} handle={editor}
+                    onChange={updateStem} onFillBlank={fillBlank} onLocateFigure={locateFigures}
+                    onMoveFigure={move => moveToAnalysis('content_html', move)} />
+                </div>
+                <div hidden={field !== 'answer_html'}>
+                  <RichEditor key={draftKey} label="答案" value={draft.answer_html ?? '<p></p>'} handle={answerEditor}
+                    onChange={answer_html => setDraft(old => ({ ...old, answer_html: answer_html === '<p></p>' ? null : answer_html }))}
+                    onLocateFigure={locateFigures} onMoveFigure={move => moveToAnalysis('answer_html', move)} />
+                </div>
+                <div hidden={field !== 'analysis_html'}>
+                  <RichEditor key={draftKey} label="解析" value={draft.analysis_html ?? '<p></p>'} handle={analysisEditor}
+                    onChange={analysis_html => setDraft(old => ({ ...old, analysis_html: analysis_html === '<p></p>' ? null : analysis_html }))}
+                    onLocateFigure={locateFigures} />
+                </div>
+                <div className="figure-tools">
+                  {!!relatedAssets.length && <Select aria-label="从本材料插入配图" placeholder="从本材料插入配图" value={null}
+                    showSearch optionFilterProp="label" disabled={busy || draftKey !== itemKey}
+                    options={relatedAssets.map(asset => ({ value: asset.id, label: asset.name }))}
+                    optionRender={option => <span className="figure-option">
+                      <img src={contentUrl(option.data.value)} alt="" loading="lazy" /><span>{option.data.label}</span>
+                    </span>}
+                    onChange={assetId => {
+                      if (assetId) insertAsset(assetId, relatedAssets.find(asset => asset.id === assetId)?.name)
+                    }} />}
+                  <input type="file" ref={uploadInput} accept="image/png,image/jpeg,image/webp" hidden
+                    onChange={event => {
+                      const file = event.target.files?.[0]
+                      if (file) void uploadFigure(file)
+                      event.target.value = ''
+                    }} />
+                  {run.run.status === 'succeeded' && <Button loading={uploadingFigure} disabled={busy || draftKey !== itemKey}
+                    onClick={() => uploadInput.current?.click()}>上传配图</Button>}
+                </div>
                 <label className="field">标签
                   <Select mode="multiple" aria-label="标签" optionFilterProp="label" placeholder="请选择学科和年级标签" options={selectTags}
                     value={draft.tag_ids ?? []} onChange={tag_ids => setDraft(old => ({ ...old, tag_ids }))} />
@@ -255,7 +377,8 @@ export function Workbench() {
                 </Space> }]} />
                 <Space size={4} wrap className="structure-actions">
                   {item?.status === 'draft' && itemsOpen && <>
-                    <Button size="small" onMouseDown={event => event.preventDefault()} onClick={split} disabled={busy}>在光标处拆题</Button>
+                    <Button size="small" onMouseDown={event => event.preventDefault()} onClick={split}
+                      disabled={busy || field !== 'content_html'}>在光标处拆题</Button>
                     <Button size="small" onClick={merge} disabled={busy || next?.status !== 'draft'}>与下一题合并</Button>
                     <Button size="small" type="text" danger disabled={busy} onClick={() => action(async () => {
                       dataOf(await api.POST('/api/v1/exercises/{identifier}/exclude', {
@@ -270,8 +393,9 @@ export function Workbench() {
               key: 'unassigned', label: `未分配内容（${run.unassigned.length}）`, children:
                 <ul>{run.unassigned.map(block => <li key={block.id}>
                   {block.asset_id && <img src={contentUrl(block.asset_id)} alt="未归属配图" />}
-                  <div><button className="plain-button" onClick={() => setPage(block.page)}>第 {block.page} 页</button>
-                    <span className="block-text">{block.text || (block.asset_id ? '配图' : block.kind)}</span></div>
+                  <div><button className="plain-button" onClick={() => block.box
+                    ? locateBox([block.page, ...block.box]) : setPage(block.page)}>第 {block.page} 页</button>
+                    <span className="block-text">{block.text || block.caption || (block.asset_id ? '配图' : block.kind)}</span></div>
                   {itemsOpen && <Space size={3}>
                     {block.kind !== 'empty_page' && item && <Button size="small" onClick={() => insertBlock(block)}>{disposition[block.id] === item.id ? '已加入当前题' : '加入当前题'}</Button>}
                     <Button size="small" onClick={() => setDisposition(old => {

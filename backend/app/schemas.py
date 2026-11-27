@@ -152,8 +152,15 @@ class BlockOut(BaseModel):
     page: int
     kind: str
     text: str = ""
+    caption: str = ""
     asset_id: UUID | None = None
     box: list[float] | None = None
+
+
+class FigureAssetOut(BaseModel):
+    id: UUID
+    name: str
+    solution_only: bool = False
 
 
 class RunReviewOut(BaseModel):
@@ -161,6 +168,7 @@ class RunReviewOut(BaseModel):
     source: ResourceOut
     preview: ResourceOut | None = None
     exercises: list[ExerciseOut]
+    figure_assets: list[FigureAssetOut] = Field(default_factory=list)
     unassigned: list[BlockOut]
     warnings: list[str]
     predicted_snapshot_id: UUID | None = None

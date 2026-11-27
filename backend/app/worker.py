@@ -148,7 +148,8 @@ def work(session: Session, run: ParseRun, remote: MinerU, started_here: bool, ch
         if preview is None:
             raise AppError("docx_preview_missing", "MinerU 未提供可定位的 DOCX 原文预览。")
         source.page_count = preview.page_count
-    predicted = process(session, run.raw_entries, (preview or source).page_count or 1)
+    predicted = process(session, run.raw_entries, (preview or source).page_count or 1, preview or source, check_deadline)
+    derived_ids = {asset["id"] for asset in predicted["derived_assets"]}
     check_deadline()
     for position, item in enumerate(predicted["candidates"], 1):
         exercise = new_exercise(
@@ -157,7 +158,7 @@ def work(session: Session, run: ParseRun, remote: MinerU, started_here: bool, ch
                 answer_html=item["answer_html"], analysis_html=item["analysis_html"],
             ),
             source_ref(run, item["pages"], item["block_ids"], item["boxes"]), position,
-            item["key"], item["warnings"],
+            item["key"], item["warnings"], derived_asset_ids=derived_ids,
         )
         item["exercise_id"] = str(exercise.id)
         item["predicted_key"] = exercise.predicted_key
